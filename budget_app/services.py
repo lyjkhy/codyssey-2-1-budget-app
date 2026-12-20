@@ -7,8 +7,8 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from budget_app.errors import NotFoundError, ValidationError
-from budget_app.models import TRANSACTION_TYPES, Transaction
-from budget_app.storage import CategoryStore, TransactionRepository
+from budget_app.models import TRANSACTION_TYPES, Budget, Transaction
+from budget_app.storage import BudgetStore, CategoryStore, TransactionRepository
 
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTH_PATTERN = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -274,3 +274,100 @@ class QueryService:
     def latest(self, limit: int) -> list[Transaction]:
         """최신 거래 limit건을 반환한다."""
         return self.search(SearchCriteria(), limit)
+
+
+class BudgetService:
+    """월 예산 설정과 조회를 담당한다."""
+
+    def __init__(self, budgets: BudgetStore) -> None:
+        self._budgets = budgets
+
+    def set_budget(self, month: str, amount: int) -> Budget:
+        """월 예산을 검증한 뒤 저장한다. 같은 달이 있으면 덮어쓴다."""
+        budget = Budget(parse_month(month), int(parse_amount(str(amount))))
+        self._budgets.save(budget)
+        return budget
+
+    def get_budget(self, month: str) -> Budget | None:
+        """월 예산을 조회한다. 설정하지 않았으면 None."""
+        return self._budgets.get(parse_month(month))
+
+
+@dataclass(frozen=True)
+class CategoryTotal:
+    """카테고리별 지출 합계."""
+
+    category: str
+    amount: int
+
+
+@dataclass(frozen=True)
+class MonthlySummary:
+    """월별 요약 결과."""
+
+    month: str
+    income: int
+    expense: int
+    count: int
+    top_expenses: list[CategoryTotal]
+    budget: int | None
+
+    @property
+    def balance(self) -> int:
+        return self.income - self.expense
+
+    @property
+    def has_data(self) -> bool:
+        return self.count > 0
+
+    @property
+    def usage_percent(self) -> float | None:
+        """예산 대비 지출 사용률(%). 예산이 없으면 None."""
+        if self.budget is None or self.budget <= 0:
+            return None
+        return self.expense / self.budget * 100
+
+    @property
+    def over_budget(self) -> bool:
+        return self.budget is not None and self.expense > self.budget
+
+
+class SummaryService:
+    """월별 요약을 만든다. 거래는 제너레이터로 한 건씩 읽으며 누적한다."""
+
+    def __init__(
+        self, transactions: TransactionRepository, budgets: BudgetStore
+    ) -> None:
+        self._transactions = transactions
+        self._budgets = budgets
+
+    def summarize(self, month: str, top: int = 3) -> MonthlySummary:
+        """해당 월의 수입/지출/잔액과 카테고리별 지출 TOP N을 계산한다."""
+        clean_month = parse_month(month)
+        if top <= 0:
+            raise ValidationError(
+                "top 값은 1 이상의 정수여야 합니다.", hint="예: -top 3"
+            )
+        income = 0
+        expense = 0
+        count = 0
+        by_category: dict[str, int] = {}
+        for tx in self._transactions.iter_all():
+            if tx.date.isoformat()[:7] != clean_month:
+                continue
+            count += 1
+            if tx.type == "income":
+                income += tx.amount
+            else:
+                expense += tx.amount
+                by_category[tx.category] = by_category.get(tx.category, 0) + tx.amount
+        ranked = sorted(by_category.items(), key=lambda item: (-item[1], item[0]))
+        budget = self._budgets.get(clean_month)
+        return MonthlySummary(
+            month=clean_month,
+            income=income,
+            expense=expense,
+            count=count,
+            top_expenses=[CategoryTotal(c, a) for c, a in ranked[:top]],
+            budget=budget.amount if budget else None,
+        )
