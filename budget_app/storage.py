@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from budget_app.errors import StorageError
 from budget_app.models import Budget, Transaction
 
 DEFAULT_DATA_DIR = Path("data")
@@ -38,8 +39,9 @@ def read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             try:
                 yield json.loads(text)
             except json.JSONDecodeError as exc:
-                raise ValueError(
-                    f"{path.name} 파일 {line_no}번째 줄이 손상되었습니다."
+                raise StorageError(
+                    f"{path.name} 파일 {line_no}번째 줄이 손상되었습니다.",
+                    hint="해당 줄을 직접 수정하거나 삭제한 뒤 다시 실행하세요.",
                 ) from exc
 
 
@@ -97,6 +99,7 @@ class CategoryStore:
             return False
         rewrite_jsonl(self.path, remaining)
         return True
+
 
 class TransactionRepository:
     """거래 내역을 transactions.jsonl에 저장한다."""
@@ -164,6 +167,7 @@ class TransactionRepository:
     def uses_category(self, name: str) -> bool:
         """해당 카테고리를 쓰는 거래가 하나라도 있는지 확인한다."""
         return any(tx.category == name for tx in self.iter_all())
+
 
 class BudgetStore:
     """월별 예산을 budgets.jsonl에 저장한다. 월마다 1건만 유지한다."""
