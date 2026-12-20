@@ -10,8 +10,11 @@ from typing import NoReturn, TypeVar
 
 from budget_app.decorators import handle_errors, log_execution, measure_time
 from budget_app.errors import ValidationError
+from budget_app.models import Transaction
 from budget_app.services import (
     CategoryService,
+    QueryService,
+    SearchCriteria,
     TransactionService,
     parse_amount,
     parse_category_name,
@@ -26,6 +29,8 @@ from budget_app.storage import (
 )
 
 T = TypeVar("T")
+
+DEFAULT_LIST_LIMIT = 20
 
 
 class BudgetArgumentParser(argparse.ArgumentParser):
@@ -44,6 +49,7 @@ class Services:
     transactions: TransactionRepository
     category_service: CategoryService
     transaction_service: TransactionService
+    query_service: QueryService
 
 
 def build_services(data_dir: Path) -> Services:
@@ -52,7 +58,8 @@ def build_services(data_dir: Path) -> Services:
     transactions = TransactionRepository(data_dir)
     category_service = CategoryService(category_store, transactions)
     transaction_service = TransactionService(transactions, category_service)
-    return Services(transactions, category_service, transaction_service)
+    query_service = QueryService(transactions)
+    return Services(transactions, category_service, transaction_service, query_service)
 
 
 def prompt_until_valid(label: str, convert: Callable[[str], T]) -> T:
@@ -64,6 +71,17 @@ def prompt_until_valid(label: str, convert: Callable[[str], T]) -> T:
             print(f"[오류] {exc.message}", file=sys.stderr)
             if exc.hint:
                 print(f"[힌트] {exc.hint}", file=sys.stderr)
+
+
+def format_transaction(tx: Transaction) -> str:
+    """거래 1건을 한 줄 문자열로 만든다."""
+    line = (
+        f"{tx.id} | {tx.date.isoformat()} | {tx.type:<7} | "
+        f"{tx.category} | {tx.amount} | {tx.memo}"
+    )
+    if tx.tags:
+        line += " | " + " ".join(f"#{tag}" for tag in tx.tags)
+    return line.rstrip()
 
 
 @handle_errors
@@ -82,6 +100,45 @@ def cmd_add(args: argparse.Namespace) -> int:
         tx_date, tx_type, category, amount, memo, tags
     )
     print(f"[저장 완료] id={tx.id}")
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_list(args: argparse.Namespace) -> int:
+    """최신순으로 거래 목록을 출력한다."""
+    services = build_services(args.data_dir)
+    transactions = services.query_service.latest(args.limit)
+    if not transactions:
+        print("저장된 거래가 없습니다. add 명령으로 먼저 거래를 추가하세요.")
+        return 0
+    for tx in transactions:
+        print(format_transaction(tx))
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_search(args: argparse.Namespace) -> int:
+    """조건에 맞는 거래를 최신순으로 출력한다."""
+    services = build_services(args.data_dir)
+    criteria = SearchCriteria(
+        date_from=parse_date(args.date_from) if args.date_from else None,
+        date_to=parse_date(args.date_to) if args.date_to else None,
+        category=args.category.strip() if args.category else None,
+        tx_type=parse_type(args.tx_type) if args.tx_type else None,
+        keyword=args.keyword,
+        tag=args.tag,
+    )
+    results = services.query_service.search(criteria, args.limit)
+    if not results:
+        print("[검색 결과] 조건에 맞는 거래가 없습니다.")
+        return 0
+    print(f"[검색 결과] {len(results)}건")
+    for tx in results:
+        print(format_transaction(tx))
     return 0
 
 
@@ -162,6 +219,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_help(add)
     add.set_defaults(handler=cmd_add)
+
+    list_cmd = commands.add_parser(
+        "list",
+        parents=[common],
+        add_help=False,
+        help="최신순으로 거래 목록을 출력합니다.",
+    )
+    _add_help(list_cmd)
+    list_cmd.add_argument(
+        "-limit",
+        type=int,
+        default=DEFAULT_LIST_LIMIT,
+        metavar="N",
+        help=f"출력할 최대 건수 (기본: {DEFAULT_LIST_LIMIT})",
+    )
+    list_cmd.set_defaults(handler=cmd_list)
+
+    search = commands.add_parser(
+        "search",
+        parents=[common],
+        add_help=False,
+        help="조건으로 거래를 검색합니다 (최신순).",
+    )
+    _add_help(search)
+    search.add_argument(
+        "-from", dest="date_from", metavar="YYYY-MM-DD", help="검색 시작일"
+    )
+    search.add_argument("-to", dest="date_to", metavar="YYYY-MM-DD", help="검색 종료일")
+    search.add_argument("-category", help="카테고리")
+    search.add_argument(
+        "-type", dest="tx_type", metavar="TYPE", help="타입 (income/expense)"
+    )
+    search.add_argument("-q", dest="keyword", metavar="KEYWORD", help="메모 검색어")
+    search.add_argument("-tag", help="태그")
+    search.add_argument(
+        "-limit", type=int, default=None, metavar="N", help="출력할 최대 건수 (기본: 전체)"
+    )
+    search.set_defaults(handler=cmd_search)
 
     category = commands.add_parser(
         "category", add_help=False, help="카테고리를 관리합니다 (add/list/remove)."
