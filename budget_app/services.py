@@ -3,7 +3,8 @@
 import datetime
 import heapq
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 from budget_app.errors import NotFoundError, ValidationError
 from budget_app.models import TRANSACTION_TYPES, Transaction
@@ -124,7 +125,7 @@ class CategoryService:
 
 
 class TransactionService:
-    """거래 추가 등 거래 관련 비즈니스 로직을 담당한다."""
+    """거래 추가/수정/삭제 등 거래 관련 비즈니스 로직을 담당한다."""
 
     def __init__(
         self, transactions: TransactionRepository, categories: CategoryService
@@ -156,6 +157,59 @@ class TransactionService:
         )
         self._transactions.add(tx)
         return tx
+
+    def update(
+        self,
+        tx_id: str,
+        *,
+        tx_date: datetime.date | None = None,
+        tx_type: str | None = None,
+        category: str | None = None,
+        amount: int | None = None,
+        memo: str | None = None,
+        tags: list[str] | None = None,
+    ) -> Transaction:
+        """지정한 항목만 수정한다. None인 항목은 기존 값을 유지한다."""
+        changes: dict[str, Any] = {}
+        if tx_date is not None:
+            changes["date"] = tx_date
+        if tx_type is not None:
+            changes["type"] = parse_type(tx_type)
+        if category is not None:
+            changes["category"] = self._categories.require(category)
+        if amount is not None:
+            changes["amount"] = parse_amount(str(amount))
+        if memo is not None:
+            changes["memo"] = memo.strip()
+        if tags is not None:
+            changes["tags"] = list(tags)
+        if not changes:
+            raise ValidationError(
+                "수정할 항목이 지정되지 않았습니다.",
+                hint="예: update -id TX-000003 -amount 20000",
+            )
+
+        clean_id = tx_id.strip().upper()
+        current = self._transactions.get(clean_id)
+        if current is None:
+            raise NotFoundError(
+                f"존재하지 않는 거래 id 입니다: {clean_id}",
+                hint="list 또는 search 명령으로 id를 확인하세요.",
+            )
+        updated = replace(current, **changes)
+        self._transactions.update(updated)
+        return updated
+
+    def delete(self, tx_id: str) -> str:
+        """거래를 삭제하고 삭제한 id를 반환한다. 없으면 NotFoundError."""
+        clean_id = tx_id.strip().upper()
+        if not self._transactions.delete(clean_id):
+            raise NotFoundError(
+                f"존재하지 않는 거래 id 입니다: {clean_id}",
+                hint="list 또는 search 명령으로 id를 확인하세요.",
+            )
+        return clean_id
+
 
 @dataclass(frozen=True)
 class SearchCriteria:
