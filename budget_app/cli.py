@@ -10,6 +10,9 @@ from typing import NoReturn, TypeVar
 
 from budget_app.decorators import handle_errors, log_execution, measure_time
 from budget_app.errors import ValidationError
+from budget_app.transfer import ImportExportService
+from budget_app.services import parse_date
+
 from budget_app.models import Transaction
 from budget_app.services import (
     BudgetService,
@@ -57,7 +60,7 @@ class Services:
     query_service: QueryService
     budget_service: BudgetService
     summary_service: SummaryService
-
+    transfer_service: ImportExportService
 
 def build_services(data_dir: Path) -> Services:
     """데이터 폴더를 기준으로 저장소와 서비스를 조립한다."""
@@ -69,6 +72,7 @@ def build_services(data_dir: Path) -> Services:
     budget_store = BudgetStore(data_dir)
     budget_service = BudgetService(budget_store)
     summary_service = SummaryService(transactions, budget_store)
+    transfer_service = ImportExportService(transactions, category_service, query_service)
     return Services(
         transactions,
         category_service,
@@ -76,6 +80,7 @@ def build_services(data_dir: Path) -> Services:
         query_service,
         budget_service,
         summary_service,
+        transfer_service,
     )
 
 
@@ -460,7 +465,79 @@ def build_parser() -> argparse.ArgumentParser:
     cat_remove.add_argument("-name", help="카테고리 이름 (생략하면 입력을 받습니다).")
     cat_remove.set_defaults(handler=cmd_category_remove)
 
+    import_cmd = commands.add_parser(
+        "import",
+        parents=[common],
+        add_help=False,
+        help="CSV 파일에서 거래를 가져옵니다.",
+    )
+    _add_help(import_cmd)
+    import_cmd.add_argument(
+        "-from",
+        dest="source",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="가져올 CSV 파일 경로",
+    )
+    import_cmd.set_defaults(handler=cmd_import)
+
+    export_cmd = commands.add_parser(
+        "export",
+        parents=[common],
+        add_help=False,
+        help="거래를 CSV 파일로 내보냅니다.",
+    )
+    _add_help(export_cmd)
+    export_cmd.add_argument(
+        "-out",
+        dest="out",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="저장할 CSV 파일 경로",
+    )
+    export_cmd.add_argument(
+        "-month", metavar="YYYY-MM", help="내보낼 월 (-from/-to 와 함께 사용 불가)"
+    )
+    export_cmd.add_argument(
+        "-from", dest="date_from", metavar="YYYY-MM-DD", help="내보낼 기간의 시작일"
+    )
+    export_cmd.add_argument(
+        "-to", dest="date_to", metavar="YYYY-MM-DD", help="내보낼 기간의 종료일"
+    )
+    export_cmd.set_defaults(handler=cmd_export)
+
     return parser
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_import(args: argparse.Namespace) -> int:
+    """CSV 파일에서 거래를 가져온다."""
+    services = build_services(args.data_dir)
+    result = services.transfer_service.import_csv(args.source)
+    print(f"[완료] 가져오기: 저장 {result.imported}건, 건너뜀 {result.skipped}건")
+    for message in result.errors:
+        print(f"  - {message}")
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_export(args: argparse.Namespace) -> int:
+    """조건에 맞는 거래를 CSV 파일로 내보낸다."""
+    services = build_services(args.data_dir)
+    count = services.transfer_service.export_csv(
+        args.out,
+        month=args.month,
+        date_from=parse_date(args.date_from) if args.date_from else None,
+        date_to=parse_date(args.date_to) if args.date_to else None,
+    )
+    print(f"[완료] {args.out} ({count}건 내보냄)")
+    return 0
 
 
 def configure_logging(verbose: bool) -> None:
