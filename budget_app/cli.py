@@ -145,6 +145,37 @@ def cmd_search(args: argparse.Namespace) -> int:
 @handle_errors
 @log_execution
 @measure_time
+def cmd_update(args: argparse.Namespace) -> int:
+    """-id로 지정한 거래에서 입력한 항목만 수정한다 (옵션 방식)."""
+    services = build_services(args.data_dir)
+    updated = services.transaction_service.update(
+        args.tx_id,
+        tx_date=parse_date(args.new_date) if args.new_date is not None else None,
+        tx_type=args.new_type,
+        category=args.new_category,
+        amount=parse_amount(args.new_amount) if args.new_amount is not None else None,
+        memo=args.new_memo,
+        tags=parse_tags(args.new_tags) if args.new_tags is not None else None,
+    )
+    print(f"[수정 완료] id={updated.id}")
+    print(format_transaction(updated))
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_delete(args: argparse.Namespace) -> int:
+    """-id로 지정한 거래를 삭제한다."""
+    services = build_services(args.data_dir)
+    deleted_id = services.transaction_service.delete(args.tx_id)
+    print(f"[삭제 완료] id={deleted_id}")
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
 def cmd_category_list(args: argparse.Namespace) -> int:
     """등록된 카테고리를 출력한다."""
     services = build_services(args.data_dir)
@@ -257,6 +288,39 @@ def build_parser() -> argparse.ArgumentParser:
         "-limit", type=int, default=None, metavar="N", help="출력할 최대 건수 (기본: 전체)"
     )
     search.set_defaults(handler=cmd_search)
+
+    update = commands.add_parser(
+        "update",
+        parents=[common],
+        add_help=False,
+        help="거래를 수정합니다 (바꿀 항목만 옵션으로 지정).",
+    )
+    _add_help(update)
+    update.add_argument(
+        "-id", dest="tx_id", required=True, metavar="ID", help="수정할 거래 id"
+    )
+    update.add_argument(
+        "-date", dest="new_date", metavar="YYYY-MM-DD", help="새 날짜"
+    )
+    update.add_argument(
+        "-type", dest="new_type", metavar="TYPE", help="새 타입 (income/expense)"
+    )
+    update.add_argument("-category", dest="new_category", help="새 카테고리")
+    update.add_argument("-amount", dest="new_amount", metavar="AMOUNT", help="새 금액")
+    update.add_argument("-memo", dest="new_memo", help="새 메모 (빈 문자열이면 삭제)")
+    update.add_argument(
+        "-tags", dest="new_tags", help="새 태그 (쉼표로 구분, 빈 문자열이면 삭제)"
+    )
+    update.set_defaults(handler=cmd_update)
+
+    delete = commands.add_parser(
+        "delete", parents=[common], add_help=False, help="거래를 삭제합니다."
+    )
+    _add_help(delete)
+    delete.add_argument(
+        "-id", dest="tx_id", required=True, metavar="ID", help="삭제할 거래 id"
+    )
+    delete.set_defaults(handler=cmd_delete)
 
     category = commands.add_parser(
         "category", add_help=False, help="카테고리를 관리합니다 (add/list/remove)."
