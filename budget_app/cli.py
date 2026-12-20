@@ -12,18 +12,23 @@ from budget_app.decorators import handle_errors, log_execution, measure_time
 from budget_app.errors import ValidationError
 from budget_app.models import Transaction
 from budget_app.services import (
+    BudgetService,
     CategoryService,
+    MonthlySummary,
     QueryService,
     SearchCriteria,
+    SummaryService,
     TransactionService,
     parse_amount,
     parse_category_name,
     parse_date,
+    parse_month,
     parse_tags,
     parse_type,
 )
 from budget_app.storage import (
     DEFAULT_DATA_DIR,
+    BudgetStore,
     CategoryStore,
     TransactionRepository,
 )
@@ -50,6 +55,8 @@ class Services:
     category_service: CategoryService
     transaction_service: TransactionService
     query_service: QueryService
+    budget_service: BudgetService
+    summary_service: SummaryService
 
 
 def build_services(data_dir: Path) -> Services:
@@ -59,7 +66,17 @@ def build_services(data_dir: Path) -> Services:
     category_service = CategoryService(category_store, transactions)
     transaction_service = TransactionService(transactions, category_service)
     query_service = QueryService(transactions)
-    return Services(transactions, category_service, transaction_service, query_service)
+    budget_store = BudgetStore(data_dir)
+    budget_service = BudgetService(budget_store)
+    summary_service = SummaryService(transactions, budget_store)
+    return Services(
+        transactions,
+        category_service,
+        transaction_service,
+        query_service,
+        budget_service,
+        summary_service,
+    )
 
 
 def prompt_until_valid(label: str, convert: Callable[[str], T]) -> T:
@@ -218,6 +235,69 @@ def cmd_category_remove(args: argparse.Namespace) -> int:
     return 0
 
 
+def format_summary(summary: MonthlySummary, top: int) -> list[str]:
+    """월별 요약을 출력용 문자열 목록으로 만든다."""
+    if not summary.has_data:
+        return [f"[{summary.month}] 데이터 없음 (해당 월의 거래가 없습니다)"]
+    lines = [
+        f"총 수입: {summary.income}원",
+        f"총 지출: {summary.expense}원",
+        f"잔액: {summary.balance}원",
+    ]
+    if summary.budget is None:
+        lines.append("예산: 설정 안 됨 (budget set 으로 설정할 수 있습니다)")
+    else:
+        usage = summary.usage_percent or 0.0
+        lines.append(f"예산: {summary.budget}원 (사용률 {usage:.1f}%)")
+        if summary.over_budget:
+            over = summary.expense - summary.budget
+            lines.append(f"[경고] 예산을 {over}원 초과했습니다!")
+    lines.append("")
+    lines.append(f"지출 TOP {top}")
+    if not summary.top_expenses:
+        lines.append("지출 내역이 없습니다.")
+    for rank, item in enumerate(summary.top_expenses, start=1):
+        lines.append(f"{rank}) {item.category} {item.amount}원")
+    return lines
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_budget_set(args: argparse.Namespace) -> int:
+    """월 예산을 설정한다."""
+    services = build_services(args.data_dir)
+    budget = services.budget_service.set_budget(args.month, parse_amount(args.amount))
+    print(f"[저장 완료] {budget.month} 예산 {budget.amount}원")
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_budget_show(args: argparse.Namespace) -> int:
+    """월 예산을 조회한다."""
+    services = build_services(args.data_dir)
+    budget = services.budget_service.get_budget(args.month)
+    if budget is None:
+        print(f"[안내] {args.month} 예산이 설정되어 있지 않습니다. budget set 으로 설정하세요.")
+        return 0
+    print(f"{budget.month} 예산 {budget.amount}원")
+    return 0
+
+
+@handle_errors
+@log_execution
+@measure_time
+def cmd_summary(args: argparse.Namespace) -> int:
+    """월별 요약(수입/지출/잔액, 예산 사용률, 지출 TOP N)을 출력한다."""
+    services = build_services(args.data_dir)
+    summary = services.summary_service.summarize(args.month, args.top)
+    for line in format_summary(summary, args.top):
+        print(line)
+    return 0
+
+
 def _add_help(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-help", action="help", help="도움말을 출력합니다.")
 
@@ -322,6 +402,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     delete.set_defaults(handler=cmd_delete)
 
+    budget = commands.add_parser(
+        "budget", add_help=False, help="월 예산을 관리합니다 (set/show)."
+    )
+    _add_help(budget)
+    budget_actions = budget.add_subparsers(dest="action", metavar="<action>")
+
+    budget_set = budget_actions.add_parser(
+        "set", parents=[common], add_help=False, help="월 예산을 설정합니다."
+    )
+    _add_help(budget_set)
+    budget_set.add_argument("-month", required=True, metavar="YYYY-MM", help="예산 월")
+    budget_set.add_argument(
+        "-amount", required=True, metavar="AMOUNT", help="예산 금액(양수)"
+    )
+    budget_set.set_defaults(handler=cmd_budget_set)
+
+    budget_show = budget_actions.add_parser(
+        "show", parents=[common], add_help=False, help="월 예산을 조회합니다."
+    )
+    _add_help(budget_show)
+    budget_show.add_argument("-month", required=True, metavar="YYYY-MM", help="조회할 월")
+    budget_show.set_defaults(handler=cmd_budget_show)
+
+    summary = commands.add_parser(
+        "summary", parents=[common], add_help=False, help="월별 요약을 출력합니다."
+    )
+    _add_help(summary)
+    summary.add_argument("-month", required=True, metavar="YYYY-MM", help="요약할 월")
+    summary.add_argument(
+        "-top", type=int, default=3, metavar="N", help="지출 TOP N (기본: 3)"
+    )
+    summary.set_defaults(handler=cmd_summary)
     category = commands.add_parser(
         "category", add_help=False, help="카테고리를 관리합니다 (add/list/remove)."
     )
