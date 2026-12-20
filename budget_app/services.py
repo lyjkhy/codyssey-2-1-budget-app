@@ -1,7 +1,9 @@
 """서비스 계층: 입력 검증과 비즈니스 로직."""
 
 import datetime
+import heapq
 import re
+from dataclasses import dataclass
 
 from budget_app.errors import NotFoundError, ValidationError
 from budget_app.models import TRANSACTION_TYPES, Transaction
@@ -154,3 +156,67 @@ class TransactionService:
         )
         self._transactions.add(tx)
         return tx
+
+@dataclass(frozen=True)
+class SearchCriteria:
+    """거래 검색 조건. None인 항목은 조건에서 제외한다."""
+
+    date_from: datetime.date | None = None
+    date_to: datetime.date | None = None
+    category: str | None = None
+    tx_type: str | None = None
+    keyword: str | None = None
+    tag: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValidationError(
+                "시작일이 종료일보다 늦습니다.",
+                hint="-from 날짜는 -to 날짜와 같거나 더 빨라야 합니다.",
+            )
+
+    def matches(self, tx: Transaction) -> bool:
+        """거래가 모든 조건에 맞는지 확인한다."""
+        if self.date_from and tx.date < self.date_from:
+            return False
+        if self.date_to and tx.date > self.date_to:
+            return False
+        if self.category and tx.category != self.category:
+            return False
+        if self.tx_type and tx.type != self.tx_type:
+            return False
+        if self.keyword and self.keyword.lower() not in tx.memo.lower():
+            return False
+        if self.tag and self.tag not in tx.tags:
+            return False
+        return True
+
+
+def _latest_first_key(tx: Transaction) -> tuple[datetime.date, str]:
+    return (tx.date, tx.id)
+
+
+class QueryService:
+    """거래 조회(list/search)를 담당한다. 파일은 제너레이터로 한 건씩 읽는다."""
+
+    def __init__(self, transactions: TransactionRepository) -> None:
+        self._transactions = transactions
+
+    def search(
+        self, criteria: SearchCriteria, limit: int | None = None
+    ) -> list[Transaction]:
+        """조건에 맞는 거래를 최신순으로 반환한다."""
+        if limit is not None and limit <= 0:
+            raise ValidationError(
+                "limit 값은 1 이상의 정수여야 합니다.", hint="예: -limit 10"
+            )
+        matched = (
+            tx for tx in self._transactions.iter_all() if criteria.matches(tx)
+        )
+        if limit is None:
+            return sorted(matched, key=_latest_first_key, reverse=True)
+        return heapq.nlargest(limit, matched, key=_latest_first_key)
+
+    def latest(self, limit: int) -> list[Transaction]:
+        """최신 거래 limit건을 반환한다."""
+        return self.search(SearchCriteria(), limit)
