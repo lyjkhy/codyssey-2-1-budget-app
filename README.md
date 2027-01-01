@@ -19,6 +19,8 @@
 ## 설치와 실행
 
 ```powershell
+cd\
+winget install --id Git.Git -e --source winget
 git clone https://github.com/lyjkhy/codyssey-2-1-budget-app.git
 cd codyssey-2-1-budget-app
 python -m budget_app -help
