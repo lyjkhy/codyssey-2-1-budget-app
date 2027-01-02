@@ -23,7 +23,6 @@ cd\
 winget install --id Python.Python.3.14 -e --source winget
 winget install --id Git.Git -e --source winget
 git clone https://github.com/lyjkhy/codyssey-2-1-budget-app.git
-cd codyssey-2-1-budget-app
 python -m budget_app -help
 ```
 
